@@ -17,13 +17,12 @@
     "types": [
       "node"
     ],
-    "baseUrl": ".",
     "paths": {
       "@earendil-works/*": [
-        "../../install/releases/1.10.0/node_modules/@earendil-works/*"
+        "../../install/releases/1.12.0/node_modules/@earendil-works/*"
       ],
       "typebox": [
-        "../../install/releases/1.10.0/node_modules/typebox"
+        "../../install/releases/1.12.0/node_modules/typebox"
       ]
     }
   },

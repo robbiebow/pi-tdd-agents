@@ -1,11 +1,11 @@
 {
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.12.0",
   "defaultProvider": "neuralwatt",
   "defaultModel": "glm-5.3",
   "terminal": {
     "showTerminalProgress": true
   },
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "enabledModels": [
     "neuralwatt/nw-small-flex",
     "neuralwatt/nw-flash-flex",
