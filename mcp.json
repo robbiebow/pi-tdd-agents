@@ -9,11 +9,6 @@
         "--isolated"
       ],
       "exposure": "deferred"
-    },
-    "graphify-mcp": {
-      "command": "graphify-mcp",
-      "exposure": "deferred",
-      "description": "Query and inspect Graphify knowledge graphs"
     }
   }
 }
