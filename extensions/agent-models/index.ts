@@ -14,27 +14,28 @@
  *   /agent-models apply --project   # also include .pi/agents in the cwd
  *
  * Selection policy:
- *   - **Neuralwatt-only**: every assignment comes from the `neuralwatt`
- *     provider. Other providers in the catalogue (Anthropic, OpenRouter, ...)
- *     are never selected, and exact non-Neuralwatt `enabledModels` entries are
- *     pruned.
- *   - **Auth-aware**: Neuralwatt must be authenticated. If it is not, no
- *     assignments are made and the command warns.
- *   - Quality first for gatekeeping and management (milestone-gate, reviewer,
- *     planner): the large Neuralwatt flex tier (`nw-large-flex`) wins.
+ *   - **Two providers**: strong-reasoning roles (milestone-gate, reviewer,
+ *     planner) are served by `openrouter`; every other role is served by the
+ *     `neuralwatt` provider. Anything else in the catalogue (Anthropic, ...)
+ *     is never selected, and exact entries from other providers are pruned
+ *     from `enabledModels`.
+ *   - **No -flex variants**: flex endpoints are excluded from selection;
+ *     agents pin the standard models.
+ *   - **Auth-aware**: at least one allowed provider must be authenticated. If
+ *     none is, no assignments are made and the command warns.
+ *   - Strong reasoning for gatekeeping and management: the milestone gate uses
+ *     OpenAI's frontier GPT Astra on OpenRouter; reviewer and planner use
+ *     Claude Opus. The Neuralwatt large tracking alias (`nw-large`) is the
+ *     fallback for all three.
  *   - Delivery and recon roles pin Neuralwatt tracking aliases
- *     `nw-{small,flash,large}-flex`, so a catalogue refresh never strands them
+ *     `nw-{small,flash,large}`, so a catalogue refresh never strands them
  *     on a retired family name.
- *   - **Flex variants are preferred**: same model, lower cost, slightly slower.
- *   - `builder` uses **Inkling 2 Mini** for small, well-defined coding tasks
- *     such as writing discrete code to pass pre-written tests. It is cheaper
- *     and better at that job than the Qwen-tier models.
  *   - Reasoning requirements: gates and planner require reasoning capability;
  *     delivery/recon roles are flexible within Neuralwatt.
  *
  * Edit ROLE_POLICIES to tune the team. Preferences are ordered glob patterns
  * (`provider/model`, `*` allowed). The first available match wins; when nothing
- * matches, the best-quality Neuralwatt model is used as a fallback.
+ * matches, the best-quality model from the role's providers is used as a fallback.
  *
  * Install: this directory lives at ~/.pi/agent/extensions/agent-models and is
  * auto-discovered. Run /reload after editing.
@@ -52,8 +53,14 @@ const SETTINGS_PATH = join(AGENT_DIR, "settings.json");
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
-/** The only provider this extension assigns models from. */
+/** The provider serving delivery and recon roles. */
 export const NEURALWATT_PROVIDER = "neuralwatt";
+
+/** Serves the strong-reasoning roles. */
+export const OPENROUTER_PROVIDER = "openrouter";
+
+/** The only providers this extension assigns models from. */
+export const ALLOWED_PROVIDERS = new Set<string>([NEURALWATT_PROVIDER, OPENROUTER_PROVIDER]);
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -76,6 +83,8 @@ export interface ModelInfo {
 
 export interface RolePolicy {
   intent: "gatekeeping" | "management" | "delivery" | "recon";
+  /** Providers this role may draw from; defaults to all allowed providers. */
+  providers?: string[];
   /** Ordered provider/model glob patterns; first available match wins. */
   preferences: string[];
   thinkingLevel: ThinkingLevel;
@@ -142,102 +151,109 @@ export interface EnabledModelsSync {
 /**
  * Role policy table.
  *
- * Every preference is Neuralwatt-only. Ordering encodes priority: tracking
- * aliases first (stable across catalogue refreshes), `-flex` before standard
- * twins (same model, lower cost), and Inkling 2 Mini ahead of Qwen for small,
- * well-defined coding work.
+ * Strong-reasoning roles lead with OpenRouter frontier models — the milestone
+ * gate on OpenAI's GPT Astra, reviewer and planner on Claude Opus; everything
+ * else pins Neuralwatt tracking aliases. No preference is a `-flex` variant:
+ * flex endpoints are excluded from selection entirely.
  */
 export const ROLE_POLICIES: Record<string, RolePolicy> = {
   "milestone-gate": {
     intent: "gatekeeping",
+    providers: [OPENROUTER_PROVIDER, NEURALWATT_PROVIDER],
     qualityFirst: true,
     preferences: [
-      "neuralwatt/nw-large-flex",
-      "neuralwatt/kimi-k3.1-pro-flex",
-      "neuralwatt/glm-5.3-flex",
+      "openrouter/~openai/gpt-astra-latest",
+      "openrouter/openai/gpt-6.3-astra",
+      "neuralwatt/nw-large",
     ],
     thinkingLevel: "medium",
     requiresReasoning: true,
-    rationale: "Final milestone gate: the best Neuralwatt reasoning tier, on its flex endpoint.",
+    rationale: "Final milestone gate: a different lab's frontier reasoning tier (OpenAI GPT Astra) on OpenRouter, Neuralwatt large as fallback.",
   },
   reviewer: {
     intent: "management",
+    providers: [OPENROUTER_PROVIDER, NEURALWATT_PROVIDER],
     qualityFirst: true,
     preferences: [
-      "neuralwatt/nw-large-flex",
-      "neuralwatt/kimi-k3.1-pro-flex",
-      "neuralwatt/glm-5.3-flex",
+      "openrouter/~anthropic/claude-opus-latest",
+      "openrouter/anthropic/claude-opus-5.6",
+      "neuralwatt/nw-large",
     ],
     thinkingLevel: "medium",
     requiresReasoning: true,
-    rationale: "Management review: the best Neuralwatt reasoning tier, on its flex endpoint.",
+    rationale: "Management review: the strongest reasoning tier on OpenRouter (Claude Opus), Neuralwatt large as fallback.",
   },
   planner: {
     intent: "management",
+    providers: [OPENROUTER_PROVIDER, NEURALWATT_PROVIDER],
     qualityFirst: true,
     preferences: [
-      "neuralwatt/nw-large-flex",
-      "neuralwatt/kimi-k3.1-pro-flex",
-      "neuralwatt/glm-5.3-flex",
+      "openrouter/~anthropic/claude-opus-latest",
+      "openrouter/anthropic/claude-opus-5.6",
+      "neuralwatt/nw-large",
     ],
     thinkingLevel: "medium",
     requiresReasoning: true,
     minContextWindow: 200_000,
-    rationale: "Management planning: strongest Neuralwatt flex reasoning with deep context.",
+    rationale: "Management planning: the strongest reasoning on OpenRouter (Claude Opus) with deep context; Neuralwatt large fallback.",
   },
   builder: {
     intent: "delivery",
+    providers: [NEURALWATT_PROVIDER],
     preferences: [
-      "neuralwatt/inkling-2-mini",
-      "neuralwatt/nw-small-flex",
-      "neuralwatt/nw-flash-flex",
+      "neuralwatt/nw-flash",
+      "neuralwatt/nw-large",
     ],
-    thinkingLevel: "low",
+    thinkingLevel: "high",
     requiresReasoning: false,
     rationale:
-      "Green-step coding against pre-written tests: Inkling 2 Mini is cheaper and better than Qwen at small, well-defined tasks; flex workhorses are the fallback.",
+      "Green-step coding against pre-written tests: the flash Neuralwatt tracking alias at high thinking, with the large alias as fallback.",
   },
   tester: {
     intent: "delivery",
+    providers: [NEURALWATT_PROVIDER],
     qualityFirst: true,
     preferences: [
-      "neuralwatt/nw-large-flex",
-      "neuralwatt/nw-flash-flex",
+      "neuralwatt/nw-large",
+      "neuralwatt/nw-flash",
     ],
     thinkingLevel: "low",
     requiresReasoning: false,
-    rationale: "Red-step test design: reasoning-capable Neuralwatt flex for thorough test coverage.",
+    rationale: "Red-step test design: the large Neuralwatt tracking alias for thorough coverage, flash alias as fallback.",
   },
   refiner: {
     intent: "delivery",
+    providers: [NEURALWATT_PROVIDER],
     qualityFirst: true,
     preferences: [
-      "neuralwatt/nw-large-flex",
-      "neuralwatt/nw-flash-flex",
+      "neuralwatt/nw-large",
+      "neuralwatt/nw-flash",
     ],
     thinkingLevel: "low",
     requiresReasoning: false,
-    rationale: "Refactor under green: reasoning helps identify better abstractions, Neuralwatt flex preferred.",
+    rationale: "Refactor under green: the large Neuralwatt tracking alias helps find better abstractions, flash alias as fallback.",
   },
   scout: {
     intent: "recon",
+    providers: [NEURALWATT_PROVIDER],
     preferences: [
-      "neuralwatt/nw-flash-flex",
-      "neuralwatt/nw-small-flex",
+      "neuralwatt/nw-flash",
+      "neuralwatt/nw-small",
     ],
     thinkingLevel: "off",
     requiresReasoning: false,
-    rationale: "Fast read-only recon: cheapest capable Neuralwatt flash flex, long context for large codebases.",
+    rationale: "Fast read-only recon: the flash Neuralwatt tracking alias, long context for large codebases.",
   },
   worker: {
     intent: "delivery",
+    providers: [NEURALWATT_PROVIDER],
     preferences: [
-      "neuralwatt/nw-flash-flex",
-      "neuralwatt/nw-small-flex",
+      "neuralwatt/nw-flash",
+      "neuralwatt/nw-small",
     ],
     thinkingLevel: "low",
     requiresReasoning: false,
-    rationale: "General-purpose tasks outside TDD roles: cheap, long-context Neuralwatt flex.",
+    rationale: "General-purpose tasks outside TDD roles: the flash Neuralwatt tracking alias.",
   },
 };
 
@@ -376,11 +392,18 @@ function blendedCost(model: ModelInfo): number {
 }
 
 function isEligibleForChat(model: ModelInfo, policy: RolePolicy): boolean {
-  // Neuralwatt-only: every other provider in the catalogue is out of scope.
-  if (model.provider !== NEURALWATT_PROVIDER) return false;
+  // Only Neuralwatt and OpenRouter are in scope; everything else in the
+  // catalogue (Anthropic, ...) is out. A role may further restrict providers.
+  const providers = policy.providers ?? [...ALLOWED_PROVIDERS];
+  if (!ALLOWED_PROVIDERS.has(model.provider) || !providers.includes(model.provider)) {
+    return false;
+  }
   // Async batch endpoints are cheaper but cannot serve an interactive
   // subagent, so they never participate in selection.
   if (/:(?:batch)$/i.test(model.id)) return false;
+  // Flex variants are out of policy: same model, but the team pins the
+  // standard endpoints.
+  if (model.id.endsWith("-flex")) return false;
   if (qualityScore(model) <= 0) return false;
   if (!(typeof model.contextWindow === "number" && model.contextWindow > 0)) return false;
   if (!(typeof model.maxTokens === "number" && model.maxTokens > 0)) return false;
@@ -435,7 +458,7 @@ export function selectModel(
   if (options?.authedProviders && options.authedProviders.size === 0) {
     return undefined;
   }
-  // Neuralwatt-only by construction (see isEligibleForChat).
+  // Provider scope is enforced upstream (see isEligibleForChat).
   let eligible = models.filter((model) => isEligibleForChat(model, policy));
   if (options?.authedProviders) {
     eligible = eligible.filter((model) => options.authedProviders!.has(model.provider));
@@ -553,8 +576,9 @@ function isPresent(
   if (!agentModel) return false;
   const parsed = parseModelRef(agentModel);
   if (!parsed) return false;
-  // A non-Neuralwatt pin is always out of policy, even if that provider works.
-  if (parsed.provider !== NEURALWATT_PROVIDER) return false;
+  // A pin outside the allowed providers is always out of policy, even if that
+  // provider works.
+  if (!ALLOWED_PROVIDERS.has(parsed.provider)) return false;
   // If availableProviders is specified, the model must be from an available provider.
   if (availableProviders && availableProviders.size > 0) {
     if (!availableProviders.has(parsed.provider)) return false;
@@ -780,7 +804,7 @@ export function syncEnabledModels(
       continue;
     }
     const parsed = parseModelRef(entry);
-    if (parsed?.provider === NEURALWATT_PROVIDER && hasAvailableExact(entry, models)) {
+    if (parsed && ALLOWED_PROVIDERS.has(parsed.provider) && hasAvailableExact(entry, models)) {
       next.push(entry);
     } else {
       dropped.push(entry);
@@ -790,7 +814,7 @@ export function syncEnabledModels(
   const added: string[] = [];
   for (const ref of requiredRefs) {
     const parsed = parseModelRef(ref);
-    if (!parsed || parsed.provider !== NEURALWATT_PROVIDER) continue;
+    if (!parsed || !ALLOWED_PROVIDERS.has(parsed.provider)) continue;
     const needed = formatModelRef(parsed.provider, parsed.modelId);
     const covered = next.some((entry) =>
       matchModelPattern(entry, parsed.provider, parsed.modelId),
@@ -849,7 +873,7 @@ export function formatReview(
 
   lines.push("");
   lines.push(
-    "Policy: Neuralwatt-only, flex-first; assignments and reasons come from ROLE_POLICIES in index.ts — edit it to tune the team.",
+    "Policy: strong-reasoning roles on OpenRouter (the milestone gate on OpenAI GPT Astra), everything else on Neuralwatt tracking aliases; no -flex variants. Assignments and reasons come from ROLE_POLICIES in index.ts — edit it to tune the team.",
   );
 
   lines.push("");
@@ -1003,7 +1027,13 @@ export default function agentModelsExtension(pi: ExtensionAPI) {
       const availableProviders = new Set(availableProvidersArray);
       if (!availableProviders.has(NEURALWATT_PROVIDER)) {
         ctx.ui.notify(
-          "Neuralwatt is not authenticated; agent-models only assigns Neuralwatt models. Log in with /auth.",
+          "Neuralwatt is not authenticated; delivery and recon roles cannot be assigned. Log in with /auth.",
+          "warning",
+        );
+      }
+      if (!availableProviders.has(OPENROUTER_PROVIDER)) {
+        ctx.ui.notify(
+          "OpenRouter is not authenticated; strong-reasoning roles fall back to Neuralwatt. Log in with /auth.",
           "warning",
         );
       }

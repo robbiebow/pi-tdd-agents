@@ -1,5 +1,39 @@
 # agent-models Extension Updates
 
+## Builder on nw-flash:high; OpenRouter for strong reasoning; no -flex
+
+- `builder` now runs `neuralwatt/nw-flash` at high thinking, with `nw-large` as
+  fallback.
+
+## OpenRouter for strong reasoning, Neuralwatt aliases elsewhere, no -flex
+
+`/agent-models` now uses two providers instead of Neuralwatt-only:
+
+- Strong-reasoning roles (milestone-gate, reviewer, planner) lead with
+  OpenRouter frontier models: the milestone gate on
+  `openrouter/~openai/gpt-astra-latest` (a different lab than the other
+  reasoning roles), reviewer and planner on
+  `openrouter/~anthropic/claude-opus-latest`. Both fall back to the pinned
+  version and then `neuralwatt/nw-large`. A new `providers` field on
+  `RolePolicy` scopes which providers a role may draw from (and stops the
+  fallback from crossing providers).
+- Every other role (builder, tester, refiner, scout, worker) pins Neuralwatt
+  tracking aliases without the `-flex` suffix: builder `nw-flash` at high
+  thinking (fallback `nw-large`), tester/refiner `nw-large`, scout/worker
+  `nw-flash`. `builder` no longer leads with Inkling 2 Mini.
+- `-flex` endpoints are excluded from selection entirely; flex entries already
+  in `enabledModels` are kept (they may be the session default).
+- `enabledModels` sync now keeps and adds OpenRouter entries; entries from
+  other providers (e.g. direct Anthropic) are still pruned.
+- The command warns per missing provider: Neuralwatt (delivery/recon roles)
+  and OpenRouter (strong-reasoning roles fall back to Neuralwatt).
+- Fixed `tsconfig.json` paths pointing at the retired 1.10.0 install, which
+  broke `npm run typecheck`.
+
+Tests: 82 passing (`npm test`), typecheck clean.
+
+---
+
 ## Rewrite: Neuralwatt-only, flex-first, Inkling for well-defined coding
 
 `/agent-models` no longer considers Anthropic or OpenRouter. Selection is
@@ -28,7 +62,7 @@ Policy changes:
 Also fixed `tsconfig.json`, whose `@earendil-works/*` path still pointed at the
 1.5.2 install and broke `npm run typecheck`.
 
-Tests: 81 passing (`npm test`), typecheck clean.
+Tests: 82 passing (`npm test`), typecheck clean.
 
 ---
 

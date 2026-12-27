@@ -163,8 +163,10 @@ const MODELS: ModelInfo[] = [
   { provider: "neuralwatt", id: "qwen3.6-35b-flex", reasoning: true, contextWindow: 262_128, maxTokens: 131_072, cost: { input: 0.1885, output: 0.7475 } },
   { provider: "neuralwatt", id: "gemma-4-31b", reasoning: true, contextWindow: 262_128, maxTokens: 16_384, cost: { input: 0.144, output: 0.42 } },
   { provider: "neuralwatt", id: "clef-flash", reasoning: false, contextWindow: 262_128, maxTokens: 32_000, cost: { input: 0.18, output: 0 } },
-  // Other providers may be in the catalogue, but this extension never picks them.
+  // OpenRouter serves the strong-reasoning roles; direct Anthropic is never picked.
   { provider: "anthropic", id: "claude-opus-5.5", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 4, output: 20 } },
+  { provider: "openrouter", id: "~anthropic/claude-opus-latest", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 4, output: 20 } },
+  { provider: "openrouter", id: "~openai/gpt-astra-latest", reasoning: true, contextWindow: 1_050_000, maxTokens: 128_000, cost: { input: 8, output: 40 } },
   { provider: "openrouter", id: "anthropic/claude-opus-5.5", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 4, output: 20 } },
   { provider: "openrouter", id: "anthropic/claude-opus-5.5:batch", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 2, output: 10 } },
 ];
@@ -191,54 +193,63 @@ describe("role policies", () => {
     expect(ROLE_POLICIES.planner.qualityFirst).toBe(true);
   });
 
-  it("only lists Neuralwatt models", () => {
+  it("only lists Neuralwatt and OpenRouter models", () => {
     for (const role of roles) {
       for (const pref of ROLE_POLICIES[role].preferences) {
-        expect(pref, `${role} must stay on Neuralwatt`).toMatch(/^neuralwatt\//);
+        expect(pref, `${role} must stay on Neuralwatt or OpenRouter`).toMatch(
+          /^(neuralwatt|openrouter)\//,
+        );
       }
     }
   });
 
-  it("prefers flex variants before standard variants when both are listed", () => {
+  it("never lists -flex variants", () => {
     for (const role of roles) {
-      const prefs = ROLE_POLICIES[role].preferences;
-      for (const pref of prefs) {
-        const flex = pref.endsWith("-flex") ? pref : `${pref.replace(/\*$/, "")}-flex`;
-        const baseIndex = prefs.indexOf(pref);
-        const flexIndex = prefs.indexOf(flex);
-        if (!pref.endsWith("-flex") && !pref.includes("*") && !pref.includes("inkling") && flexIndex !== -1) {
-          expect(flexIndex, `${role}: flex should precede ${pref}`).toBeLessThan(baseIndex);
-        }
+      for (const pref of ROLE_POLICIES[role].preferences) {
+        expect(pref, `${role} must not pin a -flex variant`).not.toMatch(/-flex$/);
       }
     }
   });
 
   it("pins Neuralwatt tracking aliases for delivery and recon roles", () => {
-    for (const role of ["tester", "refiner", "scout", "worker"]) {
+    for (const role of ["builder", "tester", "refiner", "scout", "worker"]) {
       expect(ROLE_POLICIES[role].preferences[0], `${role} should lead with an alias`).toMatch(
-        /^neuralwatt\/nw-(?:small|flash|large)-flex$/,
+        /^neuralwatt\/nw-(?:small|flash|large)$/,
       );
     }
   });
 
-  it("tester and refiner prefer large and flash flex only, quality first", () => {
+  it("tester and refiner prefer large and flash aliases only, quality first", () => {
     for (const role of ["tester", "refiner"] as const) {
       expect(ROLE_POLICIES[role].preferences).toEqual([
-        "neuralwatt/nw-large-flex",
-        "neuralwatt/nw-flash-flex",
+        "neuralwatt/nw-large",
+        "neuralwatt/nw-flash",
       ]);
       expect(ROLE_POLICIES[role].qualityFirst).toBe(true);
     }
   });
 
-  it("uses Inkling 2 Mini for small, well-defined coding against existing tests", () => {
-    expect(ROLE_POLICIES.builder.preferences[0]).toBe("neuralwatt/inkling-2-mini");
-    expect(ROLE_POLICIES.builder.rationale).toMatch(/inkling|small, well-defined/i);
+  it("puts the builder on the flash tracking alias at high thinking", () => {
+    expect(ROLE_POLICIES.builder.preferences).toEqual([
+      "neuralwatt/nw-flash",
+      "neuralwatt/nw-large",
+    ]);
+    expect(ROLE_POLICIES.builder.thinkingLevel).toBe("high");
   });
 
-  it("keeps the gates on the best Neuralwatt tier", () => {
-    for (const role of ["milestone-gate", "reviewer", "planner"]) {
-      expect(ROLE_POLICIES[role].preferences[0]).toBe("neuralwatt/nw-large-flex");
+  it("puts the milestone gate on a different lab's frontier model", () => {
+    expect(ROLE_POLICIES["milestone-gate"].preferences[0]).toBe(
+      "openrouter/~openai/gpt-astra-latest",
+    );
+    expect(ROLE_POLICIES["milestone-gate"].requiresReasoning).toBe(true);
+  });
+
+  it("puts strong-reasoning roles on OpenRouter Claude Opus", () => {
+    for (const role of ["reviewer", "planner"]) {
+      expect(ROLE_POLICIES[role].preferences[0]).toBe(
+        "openrouter/~anthropic/claude-opus-latest",
+      );
+      expect(ROLE_POLICIES[role].requiresReasoning).toBe(true);
     }
   });
 });
@@ -248,49 +259,60 @@ describe("role policies", () => {
 // ---------------------------------------------------------------------------
 
 describe("selectModel", () => {
-  it("never selects a non-Neuralwatt model, even a frontier one", () => {
+  it("never selects a provider outside Neuralwatt and OpenRouter", () => {
     const policy = { ...ROLE_POLICIES["milestone-gate"], preferences: ["*"] };
     const model = selectModel(policy, MODELS);
-    expect(model?.provider).toBe("neuralwatt");
+    expect(["neuralwatt", "openrouter"]).toContain(model?.provider);
   });
 
-  it("never selects a non-Neuralwatt model when no preference matches", () => {
+  it("never selects an Anthropic model when no preference matches", () => {
     const policy = { ...ROLE_POLICIES.builder, preferences: ["doesnotexist/*"] };
-    expect(selectModel(policy, MODELS)?.provider).toBe("neuralwatt");
+    expect(selectModel(policy, MODELS)?.provider).not.toBe("anthropic");
   });
 
-  it("keeps the gates on the large Neuralwatt flex tier", () => {
-    expect(selectModel(ROLE_POLICIES["milestone-gate"], MODELS)?.id).toBe("nw-large-flex");
-    expect(selectModel(ROLE_POLICIES.reviewer, MODELS)?.id).toBe("nw-large-flex");
-    expect(selectModel(ROLE_POLICIES.planner, MODELS)?.id).toBe("nw-large-flex");
+  it("never selects a -flex variant, even when a wildcard matches both twins", () => {
+    const policy = { ...ROLE_POLICIES.builder, preferences: ["neuralwatt/glm-5.3*"] };
+    const sameTier = MODELS.filter((m) => m.id === "glm-5.3" || m.id === "glm-5.3-flex");
+    expect(selectModel(policy, sameTier)?.id).toBe("glm-5.3");
   });
 
-  it("puts the builder on Inkling 2 Mini", () => {
-    expect(selectModel(ROLE_POLICIES.builder, MODELS)?.id).toBe("inkling-2-mini");
+  it("keeps the strong-reasoning roles on their frontier models", () => {
+    expect(selectModel(ROLE_POLICIES["milestone-gate"], MODELS)?.id).toBe(
+      "~openai/gpt-astra-latest",
+    );
+    expect(selectModel(ROLE_POLICIES.reviewer, MODELS)?.id).toBe("~anthropic/claude-opus-latest");
+    expect(selectModel(ROLE_POLICIES.planner, MODELS)?.id).toBe("~anthropic/claude-opus-latest");
   });
 
-  it("falls back to a flex workhorse when Inkling is unavailable", () => {
-    const withoutInkling = MODELS.filter((m) => m.id !== "inkling-2-mini");
-    expect(selectModel(ROLE_POLICIES.builder, withoutInkling)?.id).toBe("nw-small-flex");
+  it("puts the builder on the flash tracking alias", () => {
+    expect(selectModel(ROLE_POLICIES.builder, MODELS)?.id).toBe("nw-flash");
   });
 
-  it("uses flex variants for the remaining roles", () => {
-    expect(selectModel(ROLE_POLICIES.tester, MODELS)?.id).toBe("nw-large-flex");
-    expect(selectModel(ROLE_POLICIES.refiner, MODELS)?.id).toBe("nw-large-flex");
-    expect(selectModel(ROLE_POLICIES.scout, MODELS)?.id).toBe("nw-flash-flex");
-    expect(selectModel(ROLE_POLICIES.worker, MODELS)?.id).toBe("nw-flash-flex");
+  it("falls back to the large alias when the flash alias is unavailable", () => {
+    const withoutFlash = MODELS.filter((m) => m.id !== "nw-flash");
+    expect(selectModel(ROLE_POLICIES.builder, withoutFlash)?.id).toBe("nw-large");
+  });
+
+  it("uses the tracking aliases for the remaining roles", () => {
+    expect(selectModel(ROLE_POLICIES.tester, MODELS)?.id).toBe("nw-large");
+    expect(selectModel(ROLE_POLICIES.refiner, MODELS)?.id).toBe("nw-large");
+    expect(selectModel(ROLE_POLICIES.scout, MODELS)?.id).toBe("nw-flash");
+    expect(selectModel(ROLE_POLICIES.worker, MODELS)?.id).toBe("nw-flash");
   });
 
   it("ranks nw-small above nw-flash when no preference matches", () => {
     const policy = { ...ROLE_POLICIES.scout, preferences: ["doesnotexist/*"] };
-    const flashAndSmall = MODELS.filter((m) => m.id === "nw-flash-flex" || m.id === "nw-small-flex");
-    expect(selectModel(policy, flashAndSmall)?.id).toBe("nw-small-flex");
+    const flashAndSmall = MODELS.filter((m) => m.id === "nw-flash" || m.id === "nw-small");
+    expect(selectModel(policy, flashAndSmall)?.id).toBe("nw-small");
   });
 
   it("skips unavailable preferences and falls through to the next pattern", () => {
-    const withoutLarge = MODELS.filter((m) => m.id !== "nw-large-flex");
-    const gate = { ...ROLE_POLICIES["milestone-gate"], preferences: ["neuralwatt/nw-large-flex", "neuralwatt/kimi-k3.1-pro-flex"] };
-    expect(selectModel(gate, withoutLarge)?.id).toBe("kimi-k3.1-pro-flex");
+    const withoutLatest = MODELS.filter((m) => m.id !== "~anthropic/claude-opus-latest");
+    const gate = {
+      ...ROLE_POLICIES["milestone-gate"],
+      preferences: ["openrouter/~anthropic/claude-opus-latest", "openrouter/anthropic/claude-opus-5.5"],
+    };
+    expect(selectModel(gate, withoutLatest)?.id).toBe("anthropic/claude-opus-5.5");
   });
 
   it("never selects the decision-only clef model", () => {
@@ -299,19 +321,13 @@ describe("selectModel", () => {
   });
 
   it("respects minContextWindow requirements", () => {
-    const small = { ...ROLE_POLICIES.builder, preferences: ["neuralwatt/glm-5.3-flex"], minContextWindow: 2_000_000 };
+    const small = { ...ROLE_POLICIES.builder, preferences: ["neuralwatt/glm-5.3"], minContextWindow: 2_000_000 };
     expect(selectModel(small, MODELS)).toBeUndefined();
-  });
-
-  it("prefers flex over the standard variant when a wildcard matches both", () => {
-    const policy = { ...ROLE_POLICIES.builder, preferences: ["neuralwatt/glm-5.3*"] };
-    const sameTier = MODELS.filter((m) => m.id === "glm-5.3" || m.id === "glm-5.3-flex");
-    expect(selectModel(policy, sameTier)?.id).toBe("glm-5.3-flex");
   });
 
   it("prefers the newer model version within the same family", () => {
     const policy = { ...ROLE_POLICIES.builder, preferences: ["neuralwatt/qwen*"] };
-    expect(selectModel(policy, MODELS)?.id).toBe("qwen-3.8-27b-flex");
+    expect(selectModel(policy, MODELS)?.id).toBe("qwen-3.8-27b");
   });
 
   it("ranks Inkling above Qwen when both could serve the fallback", () => {
@@ -323,10 +339,10 @@ describe("selectModel", () => {
   });
 
   it("is deterministic when cost and quality tie", () => {
-    const a: ModelInfo = { provider: "neuralwatt", id: "aaa-flex", reasoning: true, contextWindow: 200_000, maxTokens: 32_000, cost: { input: 1, output: 1 } };
-    const b: ModelInfo = { provider: "neuralwatt", id: "bbb-flex", reasoning: true, contextWindow: 200_000, maxTokens: 32_000, cost: { input: 1, output: 1 } };
+    const a: ModelInfo = { provider: "neuralwatt", id: "aaa", reasoning: true, contextWindow: 200_000, maxTokens: 32_000, cost: { input: 1, output: 1 } };
+    const b: ModelInfo = { provider: "neuralwatt", id: "bbb", reasoning: true, contextWindow: 200_000, maxTokens: 32_000, cost: { input: 1, output: 1 } };
     const noPrefs = { ...ROLE_POLICIES.builder, preferences: ["nope/*"] };
-    expect(selectModel(noPrefs, [b, a])?.id).toBe("aaa-flex");
+    expect(selectModel(noPrefs, [b, a])?.id).toBe("aaa");
   });
 
   it("only considers models from authed providers", () => {
@@ -334,10 +350,15 @@ describe("selectModel", () => {
       selectModel(ROLE_POLICIES["milestone-gate"], MODELS, {
         authedProviders: new Set(["neuralwatt"]),
       })?.id,
-    ).toBe("nw-large-flex");
+    ).toBe("nw-large");
     expect(
       selectModel(ROLE_POLICIES["milestone-gate"], MODELS, {
-        authedProviders: new Set(["anthropic", "openrouter"]),
+        authedProviders: new Set(["openrouter"]),
+      })?.id,
+    ).toBe("~openai/gpt-astra-latest");
+    expect(
+      selectModel(ROLE_POLICIES["milestone-gate"], MODELS, {
+        authedProviders: new Set(["anthropic"]),
       }),
     ).toBeUndefined();
     expect(
@@ -408,49 +429,58 @@ describe("setAgentModelInContent", () => {
 // ---------------------------------------------------------------------------
 
 const AGENTS: AgentFile[] = [
-  { name: "builder", filePath: "/agents/builder.md", currentModel: "neuralwatt/nw-small-flex:low" },
+  { name: "builder", filePath: "/agents/builder.md", currentModel: "neuralwatt/inkling-2-mini:low" },
   { name: "planner", filePath: "/agents/planner.md", currentModel: "neuralwatt/mimo-v2.6-pro-flex:medium" },
   { name: "milestone-gate", filePath: "/agents/milestone-gate.md", currentModel: "anthropic/claude-opus-5.5:medium" },
-  { name: "scout", filePath: "/agents/scout.md", currentModel: "neuralwatt/nw-flash-flex:off" },
+  { name: "scout", filePath: "/agents/scout.md", currentModel: "neuralwatt/nw-flash:off" },
   { name: "unknown-agent", filePath: "/agents/unknown.md", currentModel: "neuralwatt/glm-5.3-flex:low" },
 ];
 
 describe("planAgentAssignments", () => {
-  it("moves the builder onto Inkling 2 Mini", () => {
+  it("moves the builder onto the flash tracking alias", () => {
     const plan = planAgentAssignments(AGENTS, MODELS);
     const builder = plan.find((p) => p.agent === "builder")!;
-    expect(builder.recommended).toBe("neuralwatt/inkling-2-mini:low");
+    expect(builder.recommended).toBe("neuralwatt/nw-flash:high");
     expect(builder.changed).toBe(true);
     expect(builder.status).toBe("update");
   });
 
-  it("moves the planner onto the large flex tier", () => {
+  it("moves the planner onto OpenRouter Claude Opus", () => {
     const plan = planAgentAssignments(AGENTS, MODELS);
     const planner = plan.find((p) => p.agent === "planner")!;
-    expect(planner.recommended).toBe("neuralwatt/nw-large-flex:medium");
+    expect(planner.recommended).toBe("openrouter/~anthropic/claude-opus-latest:medium");
     expect(planner.changed).toBe(true);
     expect(planner.status).toBe("update");
   });
 
-  it("flags a non-Neuralwatt current model as unavailable", () => {
+  it("flags a non-allowed current model as unavailable", () => {
     const plan = planAgentAssignments(AGENTS, MODELS);
     const gate = plan.find((p) => p.agent === "milestone-gate")!;
     expect(gate.status).toBe("unavailable");
-    expect(gate.recommended).toBe("neuralwatt/nw-large-flex:medium");
+    expect(gate.recommended).toBe("openrouter/~openai/gpt-astra-latest:medium");
     expect(gate.changed).toBe(true);
+  });
+
+  it("accepts an OpenRouter pin that exists in the catalogue", () => {
+    const agents = [
+      { name: "reviewer", filePath: "/agents/reviewer.md", currentModel: "openrouter/~anthropic/claude-opus-latest:medium" },
+    ];
+    const plan = planAgentAssignments(agents, MODELS);
+    expect(plan[0].status).toBe("ok");
+    expect(plan[0].changed).toBe(false);
   });
 
   it("marks already-correct assignments as unchanged", () => {
     const plan = planAgentAssignments(AGENTS, MODELS);
     const scout = plan.find((p) => p.agent === "scout")!;
-    expect(scout.recommended).toBe("neuralwatt/nw-flash-flex:off");
+    expect(scout.recommended).toBe("neuralwatt/nw-flash:off");
     expect(scout.changed).toBe(false);
     expect(scout.status).toBe("ok");
   });
 
   it("flags a current model that is not in the catalogue", () => {
-    const agents = [{ name: "reviewer", filePath: "/agents/reviewer.md", currentModel: "neuralwatt/nw-large-flex:medium" }];
-    const catalogue = MODELS.filter((m) => m.id !== "nw-large-flex");
+    const agents = [{ name: "reviewer", filePath: "/agents/reviewer.md", currentModel: "neuralwatt/nw-large:medium" }];
+    const catalogue = MODELS.filter((m) => m.id !== "nw-large");
     const plan = planAgentAssignments(agents, catalogue);
     expect(plan[0].status).toBe("unavailable");
     expect(plan[0].changed).toBe(true);
@@ -460,7 +490,7 @@ describe("planAgentAssignments", () => {
     const agents = [{ name: "tester", filePath: "/agents/tester.md" }];
     const plan = planAgentAssignments(agents, MODELS);
     expect(plan[0].status).toBe("missing");
-    expect(plan[0].recommended).toBe("neuralwatt/nw-large-flex:low");
+    expect(plan[0].recommended).toBe("neuralwatt/nw-large:low");
     expect(plan[0].changed).toBe(true);
   });
 
@@ -473,16 +503,28 @@ describe("planAgentAssignments", () => {
   });
 
   it("recommends from authed providers only when authed providers are given", () => {
-    const agents = [{ name: "milestone-gate", filePath: "/agents/milestone-gate.md", currentModel: "neuralwatt/nw-large-flex:medium" }];
+    const agents = [{ name: "milestone-gate", filePath: "/agents/milestone-gate.md", currentModel: "neuralwatt/nw-large:medium" }];
     const plan = planAgentAssignments(agents, MODELS, undefined, new Set(["neuralwatt"]));
-    expect(plan[0].recommended).toBe("neuralwatt/nw-large-flex:medium");
+    expect(plan[0].recommended).toBe("neuralwatt/nw-large:medium");
     expect(plan[0].status).toBe("ok");
   });
 
-  it("does not assign models when Neuralwatt is not authenticated", () => {
-    const agents = [{ name: "milestone-gate", filePath: "/agents/milestone-gate.md", currentModel: "neuralwatt/nw-large-flex:medium" }];
+  it("keeps delivery roles unassigned when only OpenRouter is authenticated", () => {
+    const agents = [
+      { name: "builder", filePath: "/agents/builder.md", currentModel: "neuralwatt/nw-small:low" },
+      { name: "milestone-gate", filePath: "/agents/milestone-gate.md" },
+    ];
+    const plan = planAgentAssignments(agents, MODELS, undefined, new Set(["openrouter"]));
+    expect(plan.find((p) => p.agent === "builder")!.status).toBe("unmanaged");
+    expect(plan.find((p) => p.agent === "milestone-gate")!.recommended).toBe(
+      "openrouter/~openai/gpt-astra-latest:medium",
+    );
+  });
+
+  it("does not assign models when no allowed provider is authenticated", () => {
+    const agents = [{ name: "milestone-gate", filePath: "/agents/milestone-gate.md", currentModel: "neuralwatt/nw-large:medium" }];
     const plan = planAgentAssignments(agents, MODELS, undefined, new Set(["anthropic"]));
-    expect(plan[0].recommended).toBe("neuralwatt/nw-large-flex:medium");
+    expect(plan[0].recommended).toBe("neuralwatt/nw-large:medium");
     expect(plan[0].changed).toBe(false);
     expect(plan[0].status).toBe("unmanaged");
     expect(plan[0].rationale).toMatch(/no eligible/i);
@@ -560,7 +602,7 @@ describe("resolveChanges", () => {
 describe("effectiveRefs", () => {
   it("uses the recommended ref for accepted changes and the current ref otherwise", () => {
     const agents: AgentFile[] = [
-      { name: "builder", filePath: "/agents/builder.md", currentModel: "neuralwatt/nw-flash-flex:low" },
+      { name: "builder", filePath: "/agents/builder.md", currentModel: "neuralwatt/nw-flash:low" },
       { name: "planner", filePath: "/agents/planner.md", currentModel: "neuralwatt/mimo-v2.6-pro-flex:medium" },
       { name: "unknown-agent", filePath: "/agents/unknown.md", currentModel: "neuralwatt/glm-5.3-flex:low" },
     ];
@@ -570,7 +612,7 @@ describe("effectiveRefs", () => {
       { agent: "planner", action: "reject" },
     ], MODELS);
     expect(effectiveRefs(plan, changes)).toEqual([
-      "neuralwatt/inkling-2-mini:low",
+      "neuralwatt/nw-flash:high",
       "neuralwatt/mimo-v2.6-pro-flex:medium",
       "neuralwatt/glm-5.3-flex:low",
     ]);
@@ -580,7 +622,7 @@ describe("effectiveRefs", () => {
     const agents: AgentFile[] = [{ name: "tester", filePath: "/agents/tester.md" }];
     const plan = planAgentAssignments(agents, MODELS);
     const changes = resolveChanges(plan, [{ agent: "tester", action: "reject" }], MODELS);
-    expect(effectiveRefs(plan, changes)).toEqual(["neuralwatt/nw-large-flex:low"]);
+    expect(effectiveRefs(plan, changes)).toEqual(["neuralwatt/nw-large:low"]);
   });
 });
 
@@ -593,6 +635,7 @@ describe("syncEnabledModels", () => {
     { provider: "neuralwatt", id: "glm-5.3-flex", reasoning: true, contextWindow: 1_000_000, maxTokens: 32_000 },
     { provider: "neuralwatt", id: "mimo-v2.6-pro-flex", reasoning: true, contextWindow: 1_000_000, maxTokens: 32_000 },
     { provider: "anthropic", id: "claude-opus-5.5", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000 },
+    { provider: "openrouter", id: "~anthropic/claude-opus-latest", reasoning: true, contextWindow: 1_000_000, maxTokens: 128_000 },
   ];
 
   it("drops exact entries that no longer exist", () => {
@@ -651,13 +694,27 @@ describe("syncEnabledModels", () => {
     expect(result.added).toEqual(["neuralwatt/inkling-2-mini"]);
   });
 
-  it("does not add non-Neuralwatt required refs", () => {
+  it("keeps and adds OpenRouter entries", () => {
     const result = syncEnabledModels(
       ["neuralwatt/glm-5.3-flex"],
       available,
-      ["anthropic/claude-opus-5.5:high", "neuralwatt/mimo-v2.6-pro-flex:low"],
+      ["openrouter/~anthropic/claude-opus-latest:medium"],
     );
-    expect(result.added).toEqual(["neuralwatt/mimo-v2.6-pro-flex"]);
+    expect(result.dropped).toEqual([]);
+    expect(result.added).toEqual(["openrouter/~anthropic/claude-opus-latest"]);
+    expect(result.next).toEqual([
+      "neuralwatt/glm-5.3-flex",
+      "openrouter/~anthropic/claude-opus-latest",
+    ]);
+  });
+
+  it("does not add required refs from other providers", () => {
+    const result = syncEnabledModels(
+      ["neuralwatt/glm-5.3-flex"],
+      available,
+      ["anthropic/claude-opus-5.5:high", "openrouter/~anthropic/claude-opus-latest:low"],
+    );
+    expect(result.added).toEqual(["openrouter/~anthropic/claude-opus-latest"]);
   });
 });
 
@@ -666,13 +723,13 @@ describe("syncEnabledModels", () => {
 // ---------------------------------------------------------------------------
 
 describe("formatReview", () => {
-  it("states the Neuralwatt-only, flex-first policy", () => {
+  it("states the provider and no-flex policy", () => {
     const plan = planAgentAssignments(AGENTS, MODELS);
     const sync = syncEnabledModels([], MODELS, plan.map((p) => p.recommended));
     const report = formatReview(plan, sync, { applied: false });
-    expect(report).toContain("Neuralwatt-only");
-    expect(report).toContain("flex");
-    expect(report).toContain("Inkling 2 Mini");
+    expect(report).toContain("OpenRouter");
+    expect(report).toContain("no -flex");
+    expect(report).toContain("tracking aliases");
   });
 
   it("renders each agent's policy rationale from ROLE_POLICIES, not a hardcoded summary", () => {
@@ -696,7 +753,8 @@ describe("formatReview", () => {
     const report = formatReview(plan, sync, { applied: false });
     expect(report).toContain("| builder |");
     expect(report).toContain("| planner |");
-    expect(report).toContain("neuralwatt/inkling-2-mini:low");
+    expect(report).toContain("neuralwatt/nw-flash:high");
+    expect(report).toContain("openrouter/~anthropic/claude-opus-latest:medium");
     expect(report).toContain("enabledModels");
     expect(report).toContain("unmanaged");
   });

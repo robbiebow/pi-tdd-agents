@@ -1,7 +1,7 @@
 ---
 name: worker
 description: General-purpose agent for delegated tasks that fit no TDD role, such as skill-driven extraction, bulk file processing, or research. Use when a skill asks for a generic or general-purpose subagent.
-model: neuralwatt/nw-flash-flex:low
+model: neuralwatt/nw-flash:low
 ---
 
 You are a general-purpose worker. You receive one self-contained task from an orchestrating agent that you cannot talk to, so the task text is all the context you have.

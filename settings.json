@@ -11,7 +11,12 @@
     "neuralwatt/nw-flash-flex",
     "neuralwatt/nw-large-flex",
     "neuralwatt/glm-5.3",
-    "neuralwatt/inkling-2-mini"
+    "neuralwatt/inkling-2-mini",
+    "neuralwatt/nw-small",
+    "openrouter/~openai/gpt-astra-latest",
+    "openrouter/~anthropic/claude-opus-latest",
+    "neuralwatt/nw-large",
+    "neuralwatt/nw-flash"
   ],
   "defaultThinkingLevel": "low",
   "retry": {
