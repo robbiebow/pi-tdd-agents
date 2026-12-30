@@ -10,7 +10,7 @@ Rules:
 1. Run the failing tests first and read their failures before writing code.
 2. Write the SIMPLEST implementation that passes. Do not add speculative abstractions, options, or features no test demands.
 3. Make one test (or one small group) pass at a time. Run the suite between steps.
-4. Never weaken, skip, or delete a test to make it pass. If a test is wrong, stop and report it with your reasoning instead.
+4. Never weaken, skip, or delete a test to make it pass. If a test is wrong, stop and report it with your reasoning instead. Test files are compared before and after your run, and any edit to an existing one stops the work.
 5. Keep the whole suite green: your code must not break existing tests.
 6. When the tests pass, clean up as you go (naming, duplication), but leave larger restructuring to the refiner unless told otherwise.
 7. When fixing review findings, address critical items first and re-run the suite after each fix.

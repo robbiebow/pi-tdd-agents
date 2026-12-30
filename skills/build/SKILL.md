@@ -18,7 +18,7 @@ Implement one behavior at a time with the red-green-refactor cycle. Never write 
 
 - One behavior per test, one test at a time.
 - Fake it until you make it: return a constant, then generalize. Triangulate to a general solution only when a second test forces it.
-- Never weaken, skip, or delete a test to make code pass. If a test is wrong, fix the test and say why.
+- Never weaken, skip, or delete a test to make code pass. If a test is wrong, stop and report it with your reasoning instead.
 - A green suite is the checkpoint. Commit-able state after every cycle.
 - If a test fails unexpectedly later, stop adding features and fix it first.
 - If the work turns out larger than the task, split it and report; don't expand scope silently.

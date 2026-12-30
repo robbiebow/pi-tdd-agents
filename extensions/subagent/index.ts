@@ -9,6 +9,8 @@
  *   - Parallel: { tasks: [{ agent: "name", task: "..." }, ...] }
  *   - Chain: { chain: [{ agent: "name", task: "... {previous} ..." }, ...] }
  *
+ * Runs of the `tester` and `builder` agents are checked in code: see tdd-gate.ts.
+ *
  * Uses JSON mode to capture structured output from subagents.
  */
 
@@ -37,6 +39,7 @@ import {
 	truncateParallelOutput,
 } from "./results.ts";
 import { SubagentProgressTracker, formatSubagentStatus, type SubagentProgress } from "./status.ts";
+import { type GateTask, TddGate, extractTestBrief, validateTasks, withSpec } from "./tdd-gate.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -419,16 +422,21 @@ async function runSingleAgent(
 	}
 }
 
+const TEST_COMMAND_DESCRIPTION =
+	"Required for the tester agent: the exact command that runs only its new test files, naming the runner directly (npx vitest run, npx jest, python3 -m pytest, vendor/bin/phpunit), without pipes, redirects or package scripts. It is run in code before and after the tester, and every new test must fail on an assertion.";
+
 const TaskItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	testCommand: Type.Optional(Type.String({ description: TEST_COMMAND_DESCRIPTION })),
 });
 
 const ChainItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	testCommand: Type.Optional(Type.String({ description: TEST_COMMAND_DESCRIPTION })),
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -446,10 +454,18 @@ const SubagentParams = Type.Object({
 		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	testCommand: Type.Optional(Type.String({ description: TEST_COMMAND_DESCRIPTION })),
+	spec: Type.Optional(
+		Type.String({
+			description:
+				"The original request and acceptance criteria, word for word where possible. Given to every step. Required with a tester or builder. Leave out implementation ideas: the tester sees this.",
+		}),
+	),
 });
 
 export default function (pi: ExtensionAPI) {
 	const tracker = new SubagentProgressTracker();
+	const gate = new TddGate();
 	let statusTimer: ReturnType<typeof setInterval> | undefined;
 
 	const stopStatusTimer = () => {
@@ -461,12 +477,14 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		tracker.clear();
+		gate.clear();
 		stopStatusTimer();
 		ctx.ui.setStatus("subagent", undefined);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		tracker.clear();
+		gate.clear();
 		stopStatusTimer();
 		ctx.ui.setStatus("subagent", undefined);
 	});
@@ -477,6 +495,7 @@ export default function (pi: ExtensionAPI) {
 		description: [
 			"Delegate tasks to specialized subagents with isolated context.",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
+			"Pass spec whenever a tester or builder runs, and testCommand on every tester task: the red step is checked in code.",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" "),
@@ -587,15 +606,58 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
+			const toGateTask = (item: { agent: string; cwd?: string; testCommand?: string }): GateTask => ({
+				agent: item.agent,
+				cwd: item.cwd ? path.resolve(ctx.cwd, item.cwd) : ctx.cwd,
+				testCommand: item.testCommand,
+			});
+			const requested = params.chain?.length
+				? params.chain
+				: params.tasks?.length
+					? params.tasks
+					: [{ agent: params.agent ?? "", cwd: params.cwd, testCommand: params.testCommand }];
+			const gateTasks = requested.map(toGateTask);
+			const problem = validateTasks(gateTasks, params.spec);
+			if (problem) {
+				return {
+					content: [{ type: "text", text: `Nothing was run. ${problem}` }],
+					details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+					isError: true,
+				};
+			}
+
 			if (params.chain && params.chain.length > 0) {
 				const results: SingleResult[] = [];
+				const gateReports: string[] = [];
 				let previousOutput = "";
 				beginRun(params.chain.length);
 
 				try {
 					for (let i = 0; i < params.chain.length; i++) {
 						const step = params.chain[i];
-						const taskWithContext = step.task.replace(/\{previous\}/g, previousOutput);
+						let handoff = previousOutput;
+						if (step.agent === "tester" && params.chain[i - 1]?.agent === "planner" && step.task.includes("{previous}")) {
+							// The tester gets the behaviors and interfaces, not how they will be built.
+							const brief = extractTestBrief(previousOutput);
+							if (!brief) {
+								return {
+									content: [
+										{
+											type: "text",
+											text: `Chain stopped before step ${i + 1} (tester): the plan has no "## Test Brief" section, and the tester must not see implementation notes. Write the brief yourself and start a new chain at the tester. The plan:\n\n${previousOutput}`,
+										},
+									],
+									details: makeDetails("chain")(results),
+									isError: true,
+								};
+							}
+							handoff = brief;
+						}
+						const taskWithContext = [
+							withSpec(step.task.replace(/\{previous\}/g, () => handoff), params.spec, step.testCommand),
+							...gateReports,
+						].join("\n\n");
+						const ticket = await gate.before([gateTasks[i]], signal);
 
 						// Create update callback that includes all previous results
 						const chainUpdate: OnUpdateCallback | undefined = onUpdate
@@ -628,22 +690,21 @@ export default function (pi: ExtensionAPI) {
 						results.push(result);
 
 						const isError = isFailedResult(result);
-						if (isError) {
-							const errorMsg = getResultOutput(result);
+						const outcome = await gate.after(ticket, new Set(isError ? [gateTasks[i]] : []), signal);
+						if (outcome.report) gateReports.push(outcome.report);
+						if (isError || !outcome.ok) {
+							const message = [getResultOutput(result), outcome.report].filter(Boolean).join("\n\n");
 							return {
-								content: [
-									{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}` },
-								],
+								content: [{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}): ${message}` }],
 								details: makeDetails("chain")(results),
 								isError: true,
 							};
 						}
 						previousOutput = getFinalOutput(result.messages);
 					}
+					const finalOutput = getFinalOutput(results[results.length - 1].messages) || "(no output)";
 					return {
-						content: [
-							{ type: "text", text: getFinalOutput(results[results.length - 1].messages) || "(no output)" },
-						],
+						content: [{ type: "text", text: [finalOutput, ...gateReports].join("\n\n") }],
 						details: makeDetails("chain")(results),
 					};
 				} finally {
@@ -695,13 +756,14 @@ export default function (pi: ExtensionAPI) {
 						}
 					};
 
+					const ticket = await gate.before(gateTasks, signal);
 					const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {
 						const result = await runSingleAgent(
 							ctx.cwd,
 							dispatchDefaults,
 							agents,
 							t.agent,
-							t.task,
+							withSpec(t.task, params.spec, t.testCommand),
 							t.cwd,
 							undefined,
 							signal,
@@ -720,6 +782,8 @@ export default function (pi: ExtensionAPI) {
 						return result;
 					});
 
+					const failedTasks = new Set(gateTasks.filter((_task, index) => isFailedResult(results[index])));
+					const outcome = await gate.after(ticket, failedTasks, signal);
 					const successCount = results.filter((r) => !isFailedResult(r)).length;
 					const summaries = results.map((r) => {
 						const output = truncateParallelOutput(getResultOutput(r));
@@ -732,10 +796,15 @@ export default function (pi: ExtensionAPI) {
 						content: [
 							{
 								type: "text",
-								text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
+								text: [
+									`Parallel: ${successCount}/${results.length} succeeded`,
+									...(outcome.report ? [outcome.report] : []),
+									summaries.join("\n\n---\n\n"),
+								].join("\n\n"),
 							},
 						],
 						details: makeDetails("parallel")(results),
+						...(outcome.ok ? {} : { isError: true }),
 					};
 				} finally {
 					endRun();
@@ -745,12 +814,13 @@ export default function (pi: ExtensionAPI) {
 			if (params.agent && params.task) {
 				beginRun(1);
 				try {
+					const ticket = await gate.before(gateTasks, signal);
 					const result = await runSingleAgent(
 						ctx.cwd,
 						dispatchDefaults,
 						agents,
 						params.agent,
-						params.task,
+						withSpec(params.task, params.spec, params.testCommand),
 						params.cwd,
 						undefined,
 						signal,
@@ -759,16 +829,18 @@ export default function (pi: ExtensionAPI) {
 						lifecycle,
 					);
 					const isError = isFailedResult(result);
-					if (isError) {
-						const errorMsg = getResultOutput(result);
+					const outcome = await gate.after(ticket, new Set(isError ? gateTasks : []), signal);
+					const report = outcome.report ? `\n\n${outcome.report}` : "";
+					if (isError || !outcome.ok) {
+						const label = isError ? `Agent ${result.stopReason || "failed"}` : "Stopped by the TDD gate";
 						return {
-							content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${errorMsg}` }],
+							content: [{ type: "text", text: `${label}: ${getResultOutput(result)}${report}` }],
 							details: makeDetails("single")([result]),
 							isError: true,
 						};
 					}
 					return {
-						content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }],
+						content: [{ type: "text", text: `${getFinalOutput(result.messages) || "(no output)"}${report}` }],
 						details: makeDetails("single")([result]),
 					};
 				} finally {

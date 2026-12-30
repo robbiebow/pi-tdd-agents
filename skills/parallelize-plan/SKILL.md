@@ -64,8 +64,9 @@ On confirmation, run each wave as one parallel `subagent` call (max 8 tasks, 4 c
 
 ```
 subagent({
+  spec: "<the original request and acceptance criteria>",
   tasks: [
-    { agent: "tester", task: "Write failing tests for <behavior> in <test file>. Run <command>; they must fail because the behavior is missing." },
+    { agent: "tester", task: "Write failing tests for <behavior> in <test file>. Run <command>; they must fail because the behavior is missing.", testCommand: "<command>" },
     { agent: "scout", task: "Map callers of <function> in <dir>. Report paths and line numbers." }
   ]
 })
@@ -73,8 +74,9 @@ subagent({
 
 Between waves:
 1. Read every result. If a task failed or was truncated, fix the cause or the task; never blind-retry.
-2. Paste the findings the next wave needs into its task text. Subagents can't see this conversation.
-3. After the last wave, run the full suite, review the combined diff for seams between parallel tasks, and finish with a `reviewer` pass.
+2. Paste the findings the next wave needs into its task text. Subagents can't see this conversation. Give a `tester` only the behaviors and interfaces (the plan's Test Brief), never implementation notes.
+3. If the TDD gate reports STOP, don't start the builders: fix the cause first.
+4. After the last wave, run the full suite, review the combined diff for seams between parallel tasks, and finish with a `reviewer` pass.
 
 ## Common shapes
 

@@ -17,4 +17,3 @@ trust.json
 
 # Third-party code installed by Pi or other tools
 /git/
-/skills/graphify/

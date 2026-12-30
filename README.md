@@ -8,7 +8,8 @@ Coding agents are fast, but left alone they skip tests, retry broken commands, a
 
 | Problem | What handles it |
 |---|---|
-| Code written without tests | Separate `tester` and `builder` agents. The builder is told not to start without a failing test. |
+| Code written without tests | Separate `tester` and `builder` agents. `subagent` runs the new tests itself, and stops a chain unless every one fails on an assertion. It reads per-test results from Vitest, Jest, pytest and PHPUnit, plus Perl's `prove` through a separate file, `perl.ts`. |
+| Tests changed to fit the code | `subagent` compares test files before and after the builder, and stops a chain if one was edited. It also warns about changed test configuration. |
 | "Done" without evidence | `verify-gate` asks for a test run and exact counts when code changed after the last run. |
 | Repeating a failing command | `config-guard` blocks a command that failed twice with the same output until something changes. |
 | Destructive commands | `config-guard` asks before `rm -r`, force pushes, hard resets and similar. With no UI to ask in, it blocks them. |
@@ -44,7 +45,7 @@ Written in TypeScript, each with its own Vitest suite.
 
 | Extension | What it does |
 |---|---|
-| [`subagent`](extensions/subagent) | Runs agents in separate `pi` processes: single, parallel or chained, with live status |
+| [`subagent`](extensions/subagent) | Runs agents in separate `pi` processes: single, parallel or chained, with live status and a red/green check in code |
 | [`plan-mode`](extensions/plan-mode) | Read-only planning, then tracked step-by-step execution |
 | [`config-guard`](extensions/config-guard) | Confirms risky commands, snapshots config before changes, stops blind retries |
 | [`verify-gate`](extensions/verify-gate) | Asks for test evidence before a turn ends |

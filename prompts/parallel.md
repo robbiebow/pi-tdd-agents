@@ -7,7 +7,7 @@ Use the `parallelize-plan` skill to break down this task into dependency-ordered
 Show the decomposition and ask the user to confirm before executing.
 
 Then execute wave by wave:
-- Run each wave as one parallel `subagent` call with `tasks: [{ agent, task }, ...]`
+- Run each wave as one parallel `subagent` call with `spec` and `tasks: [{ agent, task }, ...]`; every `tester` task also needs `testCommand`
 - Waves run sequentially; each waits for the prior wave
 - Paste the findings each wave needs into its task text
 - After the last wave, run the full suite and a final `reviewer` pass

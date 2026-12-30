@@ -5,7 +5,7 @@
   "terminal": {
     "showTerminalProgress": true
   },
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "enabledModels": [
     "neuralwatt/nw-small-flex",
     "neuralwatt/nw-flash-flex",
@@ -25,7 +25,8 @@
   "packages": [
     "npm:pi-neuralwatt-provider",
     "npm:modern-web-guidance",
-    "git:github.com/microsoft/TokenEconomizer"
+    "git:github.com/microsoft/TokenEconomizer",
+    "npm:agent-ste"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-neuralwatt-provider\",\"scope\":\"user\"}": "1.20.2"

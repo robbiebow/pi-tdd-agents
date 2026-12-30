@@ -5,7 +5,7 @@ All projects follow TDD, in every working directory.
 - Tests are the specification: write one failing test for the next behavior before implementation, and watch it fail for the right reason.
 - Red, green, refactor. One behavior per cycle.
 - Minimal implementation; add abstraction only when tests force it.
-- Never weaken, skip, or delete a test to go green. If a test is wrong, fix it and say why.
+- Never weaken, skip, or delete a test to go green. If a test is wrong, stop and report it with your reasoning; don't change it to fit the code.
 - Refactoring never changes behavior; every behavior change starts with a new failing test.
 - Stay green: run the full suite before declaring work done. A red suite blocks feature work.
 - Landing work: small increments, green at each checkpoint.

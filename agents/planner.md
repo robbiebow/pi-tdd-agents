@@ -27,6 +27,13 @@ One sentence summary of what needs to be done.
 ## Test Strategy
 Framework and patterns to use, how to run the suite, what to test at each level (unit/integration/e2e), and edge cases that must be covered.
 
+## Test Brief
+The only part of this plan the tester sees, so it must stand alone and use exactly this heading:
+- Behaviors to specify, including boundaries and error cases
+- Public interfaces the tests call: names, signatures, import paths
+- Test files to create, and the command that runs only them
+Leave out how the behavior will be implemented.
+
 ## Plan
 Numbered TDD tasks, each small and actionable:
 1. Test: describe the failing test for behavior X → Implement: minimal change in `path/to/file.ts`
@@ -42,4 +49,4 @@ Numbered TDD tasks, each small and actionable:
 ## Risks
 Anything to watch out for.
 
-Keep the plan concrete. The tester and builder agents will execute it verbatim.
+Keep the plan concrete. The tester works from the Test Brief alone; the rest is for the builder and the orchestrator.
